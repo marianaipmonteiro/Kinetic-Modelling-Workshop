@@ -1,0 +1,487 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Bioprocess Kinetics: IVC & Metabolites</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- React & ReactDOM -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <!-- Babel for JSX -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    
+    <style>
+        body { font-family: 'Inter', system-ui, -apple-system, sans-serif; }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-900">
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useMemo, useEffect, useRef } = React;
+
+        // --- Icons (Inline SVG for portability) ---
+        const Icons = {
+            Activity: ({ size = 24, className = "" }) => (
+                <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>
+                    <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
+                </svg>
+            ),
+            Play: ({ size = 24, className = "" }) => (
+                <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>
+                    <polygon points="5 3 19 12 5 21 5 3"></polygon>
+                </svg>
+            ),
+            RotateCcw: ({ size = 24, className = "" }) => (
+                <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>
+                    <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 12" />
+                    <path d="M3 3v9h9" />
+                </svg>
+            ),
+            Zap: ({ size = 24, className = "" }) => (
+                <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>
+                    <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+                </svg>
+            ),
+            Info: ({ size = 24, className = "" }) => (
+                <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>
+                    <circle cx="12" cy="12" r="10"></circle>
+                    <line x1="12" y1="16" x2="12" y2="12"></line>
+                    <line x1="12" y1="8" x2="12.01" y2="8"></line>
+                </svg>
+            ),
+            BookOpen: ({ size = 24, className = "" }) => (
+                <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>
+                    <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path>
+                    <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path>
+                </svg>
+            )
+        };
+
+        // --- Logic ---
+
+        /**
+         * Calculates the simulation data.
+         * @param {Object} params - Simulation parameters.
+         * @param {number} params.initialCells - X_0 [10^6 cells/mL]
+         * @param {number} params.carryingCapacity - K [10^6 cells/mL]
+         * @param {number} params.growthRate - mu [1/h]
+         * @param {number} params.qGlucose - Specific consumption rate [pmol/cell/day]
+         * @param {number} params.qLactate - Specific production rate [pmol/cell/day] (Initial)
+         * @param {number} params.lactateShiftTime - Time at which shift occurs [days]
+         * @param {number} params.qLactateShift - Specific rate after shift [pmol/cell/day]
+         * @param {number} params.initialGlucose - [mM]
+         * @param {number} params.initialLactate - [mM]
+         * @param {number} params.duration - [days]
+         * @returns {Array<{time: number, xv: number, netGrowth: number, ivc: number, glucose: number, lactate: number}>} Data points.
+         */
+        const generateData = (params) => {
+            const steps = 100;
+            const dt = params.duration / steps;
+            const data = [];
+            
+            let currentIv = 0; 
+            let currentGlucose = params.initialGlucose;
+            let currentLactate = params.initialLactate;
+
+            for (let i = 0; i <= steps; i++) {
+                const t = i * dt;
+                
+                // Logistic Growth
+                const numerator = params.carryingCapacity;
+                const denominator = 1 + ((params.carryingCapacity - params.initialCells) / params.initialCells) * Math.exp(-params.growthRate * t);
+                const xv = numerator / denominator;
+
+                // Net Growth Rate Calculation: dX/dt = mu * X * (1 - X/K)
+                const netGrowth = params.growthRate * xv * (1 - (xv / params.carryingCapacity));
+
+                // IVC and Metabolite Integration
+                if (i > 0) {
+                    const prevXv = data[i - 1].xv;
+                    const dIVC = ((prevXv + xv) / 2) * dt;
+                    currentIv += dIVC;
+
+                    // Glucose (Assuming constant q)
+                    currentGlucose = Math.max(0, currentGlucose - (params.qGlucose * dIVC));
+
+                    // Lactate (With Shift)
+                    // Select specific rate based on time
+                    const activeQLactate = (t >= params.lactateShiftTime) ? params.qLactateShift : params.qLactate;
+                    currentLactate += (activeQLactate * dIVC);
+                }
+
+                data.push({
+                    time: Number(t.toFixed(2)),
+                    xv: Number(xv.toFixed(2)),
+                    netGrowth: Number(netGrowth.toFixed(3)),
+                    ivc: Number(currentIv.toFixed(2)),
+                    glucose: Number(currentGlucose.toFixed(2)),
+                    lactate: Number(currentLactate.toFixed(2)),
+                });
+            }
+            return data;
+        };
+
+        // --- Components ---
+
+        const InputSlider = ({ label, value, min, max, step, unit, onChange, description }) => (
+            <div className="mb-4">
+                <div className="flex justify-between items-center mb-1">
+                    <label className="text-xs font-semibold text-slate-700 uppercase tracking-wide">{label}</label>
+                    <span className="text-xs font-mono text-slate-600 bg-slate-100 px-2 py-0.5 rounded">{value} {unit}</span>
+                </div>
+                <input
+                    type="range"
+                    min={min}
+                    max={max}
+                    step={step}
+                    value={value}
+                    onChange={(e) => onChange(parseFloat(e.target.value))}
+                    className="w-full h-2 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-blue-600 hover:accent-blue-500 transition-all"
+                />
+                {description && <p className="text-[10px] text-slate-400 mt-1">{description}</p>}
+            </div>
+        );
+
+        const CustomLineChart = ({ data, xKey, yKeys, colors, labels, xLabel, yLabel, title }) => {
+            const containerRef = useRef(null);
+            const [dims, setDims] = useState({ width: 0, height: 250 });
+
+            useEffect(() => {
+                const updateDims = () => {
+                    if (containerRef.current) {
+                        setDims({ width: containerRef.current.offsetWidth, height: 250 });
+                    }
+                };
+                
+                // Slight delay to ensure DOM is ready and layout is stable
+                const timer = setTimeout(updateDims, 0);
+                window.addEventListener('resize', updateDims);
+                return () => {
+                    window.removeEventListener('resize', updateDims);
+                    clearTimeout(timer);
+                };
+            }, []);
+
+            const padding = { top: 20, right: 20, bottom: 40, left: 50 };
+            const chartWidth = dims.width - padding.left - padding.right;
+            const chartHeight = dims.height - padding.top - padding.bottom;
+
+            const xMax = Math.max(...data.map(d => d[xKey]));
+            const yMax = Math.max(...data.flatMap(d => yKeys.map(k => d[k])));
+            const yMin = Math.min(...data.flatMap(d => yKeys.map(k => d[k])));
+
+            const xScale = (val) => (val / xMax) * chartWidth;
+            const yScale = (val) => chartHeight - ((val - Math.min(0, yMin)) / (yMax - Math.min(0, yMin))) * chartHeight;
+
+            // Generate ticks
+            const xTicks = [0, xMax / 2, xMax];
+            const yTicks = [Math.min(0, yMin), (yMax + Math.min(0, yMin))/2, yMax];
+
+            return (
+                <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm mb-6" ref={containerRef}>
+                    <h3 className="text-sm font-bold text-slate-800 mb-4">{title}</h3>
+                    <div className="relative" style={{ height: dims.height }}>
+                        {dims.width > 0 && (
+                        <svg width={dims.width} height={dims.height} className="overflow-visible">
+                            <g transform={`translate(${padding.left}, ${padding.top})`}>
+                                {/* Axes */}
+                                <line x1={0} y1={chartHeight} x2={chartWidth} y2={chartHeight} stroke="#cbd5e1" strokeWidth="1" />
+                                <line x1={0} y1={0} x2={0} y2={chartHeight} stroke="#cbd5e1" strokeWidth="1" />
+                                
+                                {/* Ticks & Grid */}
+                                {yTicks.map((tick, i) => (
+                                    <g key={`y-${i}`}>
+                                        <line x1={0} y1={yScale(tick)} x2={chartWidth} y2={yScale(tick)} stroke="#f1f5f9" strokeDasharray="4 4" />
+                                        <text x={-10} y={yScale(tick) + 4} textAnchor="end" className="text-[10px] fill-slate-400 font-mono">
+                                            {tick.toFixed(1)}
+                                        </text>
+                                    </g>
+                                ))}
+                                {xTicks.map((tick, i) => (
+                                    <g key={`x-${i}`}>
+                                        <text x={xScale(tick)} y={chartHeight + 20} textAnchor="middle" className="text-[10px] fill-slate-400 font-mono">
+                                            {tick.toFixed(1)}
+                                        </text>
+                                    </g>
+                                ))}
+
+                                {/* Labels */}
+                                <text x={chartWidth / 2} y={chartHeight + 35} textAnchor="middle" className="text-xs fill-slate-500 font-medium">{xLabel}</text>
+                                <text x={-chartHeight / 2} y={-35} transform="rotate(-90)" textAnchor="middle" className="text-xs fill-slate-500 font-medium">{yLabel}</text>
+
+                                {/* Lines */}
+                                {yKeys.map((key, i) => {
+                                    const pathD = data.reduce((acc, point, idx) => {
+                                        const x = xScale(point[xKey]);
+                                        const y = yScale(point[key]);
+                                        return idx === 0 ? `M ${x},${y}` : `${acc} L ${x},${y}`;
+                                    }, "");
+                                    return (
+                                        <path
+                                            key={key}
+                                            d={pathD}
+                                            fill="none"
+                                            stroke={colors[i]}
+                                            strokeWidth="2.5"
+                                            strokeLinecap="round"
+                                            strokeLinejoin="round"
+                                            className="transition-all duration-300 ease-in-out"
+                                        />
+                                    );
+                                })}
+                            </g>
+                        </svg>
+                        )}
+                        
+                        {/* Legend */}
+                        <div className="absolute top-0 right-0 flex gap-4">
+                            {labels.map((label, i) => (
+                                <div key={label} className="flex items-center gap-1.5">
+                                    <div className="w-3 h-3 rounded-full" style={{ backgroundColor: colors[i] }}></div>
+                                    <span className="text-[10px] font-medium text-slate-600">{label}</span>
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        const App = () => {
+            const [params, setParams] = useState({
+                initialCells: 0.5,
+                carryingCapacity: 10,
+                growthRate: 0.8,
+                qGlucose: 2.5,
+                qLactate: 1.8,
+                lactateShiftTime: 6, // Default shift time
+                qLactateShift: -1.0,  // Default to consumption
+                initialGlucose: 50,
+                initialLactate: 0,
+                duration: 10,
+            });
+
+            const [activeTab, setActiveTab] = useState('simulation');
+            const data = useMemo(() => generateData(params), [params]);
+
+            return (
+                <div className="min-h-screen bg-slate-50 text-slate-900 font-sans selection:bg-blue-100">
+                    <header className="bg-white border-b border-slate-200 sticky top-0 z-10">
+                        <div className="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between">
+                            <div className="flex items-center gap-3">
+                                <div className="bg-blue-600 p-2 rounded-lg text-white">
+                                    <Icons.Activity size={20} />
+                                </div>
+                                <h1 className="text-xl font-bold tracking-tight text-slate-800">
+                                    Bioprocess Kinetics: <span className="text-blue-600 font-light">IVC & Metabolites</span>
+                                </h1>
+                            </div>
+                            <div className="flex bg-slate-100 p-1 rounded-lg">
+                                <button 
+                                    onClick={() => setActiveTab('simulation')}
+                                    className={`px-4 py-1.5 rounded-md text-sm font-medium transition-all ${activeTab === 'simulation' ? 'bg-white text-blue-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+                                >
+                                    Simulation
+                                </button>
+                                <button 
+                                    onClick={() => setActiveTab('theory')}
+                                    className={`px-4 py-1.5 rounded-md text-sm font-medium transition-all ${activeTab === 'theory' ? 'bg-white text-blue-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+                                >
+                                    Theory
+                                </button>
+                            </div>
+                        </div>
+                    </header>
+
+                    <main className="max-w-6xl mx-auto px-4 py-8">
+                        {activeTab === 'simulation' ? (
+                            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
+                                <div className="lg:col-span-3 space-y-6">
+                                    <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+                                        <div className="flex items-center gap-2 mb-4 text-slate-800 pb-2 border-b border-slate-100">
+                                            <Icons.Play size={16} className="text-blue-500" />
+                                            <h2 className="font-semibold text-sm">Growth Parameters</h2>
+                                        </div>
+                                        <InputSlider 
+                                            label="Initial VCD (X₀)" 
+                                            value={params.initialCells} min={0.1} max={5} step={0.1} unit="×10⁶/mL"
+                                            onChange={(v) => setParams(p => ({...p, initialCells: v}))}
+                                            description="Starting viable cell density."
+                                        />
+                                        <InputSlider 
+                                            label="Max Density (K)" 
+                                            value={params.carryingCapacity} min={5} max={30} step={1} unit="×10⁶/mL"
+                                            onChange={(v) => setParams(p => ({...p, carryingCapacity: v}))}
+                                            description="Carrying capacity of the system."
+                                        />
+                                        <InputSlider 
+                                            label="Growth Rate (μ)" 
+                                            value={params.growthRate} min={0.1} max={1.5} step={0.1} unit="day⁻¹"
+                                            onChange={(v) => setParams(p => ({...p, growthRate: v}))}
+                                        />
+                                        <InputSlider 
+                                            label="Duration" 
+                                            value={params.duration} min={5} max={20} step={1} unit="days"
+                                            onChange={(v) => setParams(p => ({...p, duration: v}))}
+                                        />
+                                    </div>
+                                    <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+                                        <div className="flex items-center gap-2 mb-4 text-slate-800 pb-2 border-b border-slate-100">
+                                            <Icons.RotateCcw size={16} className="text-emerald-500" />
+                                            <h2 className="font-semibold text-sm">Metabolism (Specific Rates)</h2>
+                                        </div>
+                                        <InputSlider 
+                                            label="qGlucose" 
+                                            value={params.qGlucose} min={0} max={10} step={0.1} unit="pmol/c/d"
+                                            onChange={(v) => setParams(p => ({...p, qGlucose: v}))}
+                                            description="Rate of glucose consumption."
+                                        />
+                                        <InputSlider 
+                                            label="qLactate (Initial)" 
+                                            value={params.qLactate} min={0} max={10} step={0.1} unit="pmol/c/d"
+                                            onChange={(v) => setParams(p => ({...p, qLactate: v}))}
+                                            description="Rate of lactate production."
+                                        />
+                                        <InputSlider 
+                                            label="Initial Glucose" 
+                                            value={params.initialGlucose} min={10} max={100} step={5} unit="mM"
+                                            onChange={(v) => setParams(p => ({...p, initialGlucose: v}))}
+                                        />
+                                    </div>
+                                    <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+                                        <div className="flex items-center gap-2 mb-4 text-slate-800 pb-2 border-b border-slate-100">
+                                            <Icons.Zap size={16} className="text-amber-500" />
+                                            <h2 className="font-semibold text-sm">Metabolic Shift</h2>
+                                        </div>
+                                        <InputSlider 
+                                            label="Shift Time" 
+                                            value={params.lactateShiftTime} min={1} max={params.duration} step={0.5} unit="days"
+                                            onChange={(v) => setParams(p => ({...p, lactateShiftTime: v}))}
+                                            description="Time when shift occurs."
+                                        />
+                                        <InputSlider 
+                                            label="qLactate (Shifted)" 
+                                            value={params.qLactateShift} min={-5} max={5} step={0.1} unit="pmol/c/d"
+                                            onChange={(v) => setParams(p => ({...p, qLactateShift: v}))}
+                                            description="Negative values = consumption."
+                                        />
+                                    </div>
+                                </div>
+
+                                <div className="lg:col-span-9 space-y-6">
+                                    <div className="bg-blue-50 border border-blue-100 p-4 rounded-xl flex items-start gap-3">
+                                        <Icons.Info className="text-blue-600 mt-0.5 shrink-0" size={18} />
+                                        <p className="text-sm text-blue-800 leading-relaxed">
+                                            <strong>Insight:</strong> The Integral of Viable Cells (IVC) represents the total accumulation of "cell-days". 
+                                            Metabolite concentration changes are often directly proportional to IVC. Observe how Glucose drops linearly when plotted against IVC (bottom chart).
+                                        </p>
+                                    </div>
+
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                                        <CustomLineChart 
+                                            data={data} 
+                                            title="Cell Growth Dynamics"
+                                            xKey="time" 
+                                            yKeys={['xv']} 
+                                            colors={['#2563eb']} 
+                                            labels={['VCD (10⁶/mL)']}
+                                            xLabel="Time (days)"
+                                            yLabel="VCD"
+                                        />
+                                        <CustomLineChart 
+                                            data={data} 
+                                            title="Integral of Viable Cells (IVC)"
+                                            xKey="time" 
+                                            yKeys={['ivc']} 
+                                            colors={['#7c3aed']} 
+                                            labels={['IVC (10⁹ c·d/L)']}
+                                            xLabel="Time (days)"
+                                            yLabel="IVC"
+                                        />
+                                    </div>
+
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                                        <CustomLineChart 
+                                            data={data} 
+                                            title="Metabolite Concentration vs. Time"
+                                            xKey="time" 
+                                            yKeys={['glucose', 'lactate']} 
+                                            colors={['#ef4444', '#10b981']} 
+                                            labels={['Glucose', 'Lactate']}
+                                            xLabel="Time (days)"
+                                            yLabel="Concentration (mM)"
+                                        />
+                                        <CustomLineChart 
+                                            data={data} 
+                                            title="Metabolites vs. IVC (Yield Analysis)"
+                                            xKey="ivc" 
+                                            yKeys={['glucose', 'lactate']} 
+                                            colors={['#ef4444', '#10b981']} 
+                                            labels={['Glucose', 'Lactate']}
+                                            xLabel="IVC (10⁹ c·d/L)"
+                                            yLabel="Concentration (mM)"
+                                        />
+                                    </div>
+                                    
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                                        <CustomLineChart 
+                                            data={data} 
+                                            title="Net Growth Rate (dX/dt)"
+                                            xKey="time" 
+                                            yKeys={['netGrowth']} 
+                                            colors={['#f59e0b']} 
+                                            labels={['dX/dt (10⁶ c/mL/d)']}
+                                            xLabel="Time (days)"
+                                            yLabel="dX/dt"
+                                        />
+                                        <CustomLineChart 
+                                            data={data} 
+                                            title="Metabolites vs. Net Growth Rate"
+                                            xKey="netGrowth" 
+                                            yKeys={['glucose', 'lactate']} 
+                                            colors={['#ef4444', '#10b981']} 
+                                            labels={['Glucose', 'Lactate']}
+                                            xLabel="Net Growth Rate (10⁶ c/mL/d)"
+                                            yLabel="Concentration (mM)"
+                                        />
+                                    </div>
+
+                                </div>
+                            </div>
+                        ) : (
+                            <div className="max-w-3xl mx-auto bg-white p-8 rounded-xl border border-slate-200 shadow-sm">
+                                <div className="flex items-center gap-3 mb-6 pb-4 border-b border-slate-100">
+                                    <Icons.BookOpen className="text-blue-600" size={24} />
+                                    <h2 className="text-2xl font-bold text-slate-800">Theoretical Background</h2>
+                                </div>
+                                <article className="prose prose-slate max-w-none">
+                                    <h3 className="text-lg font-semibold text-slate-800">1. Definition of IVC</h3>
+                                    <p>The Integral of Viable Cells (IVC) is the area under the viable cell density (Xv) curve over time.</p>
+                                    <div className="bg-slate-50 p-4 rounded-lg border border-slate-200 font-mono text-sm my-4 text-center">
+                                        IVC(t) = ∫₀ᵗ Xᵥ(τ) dτ
+                                    </div>
+                                    <h3 className="text-lg font-semibold text-slate-800 mt-8">2. The Relationship to Metabolites</h3>
+                                    <p>Assuming a constant specific consumption rate (qS), the rate of change of a substrate S is related to the cell density:</p>
+                                    <div className="bg-slate-50 p-4 rounded-lg border border-slate-200 font-mono text-sm my-4 text-center">
+                                        dS/dt = -qₛ · Xᵥ
+                                    </div>
+                                    <p>By integrating both sides from time 0 to t:</p>
+                                    <div className="bg-slate-50 p-4 rounded-lg border border-slate-200 font-mono text-sm my-4 text-center">
+                                        S(t) = S₀ - qₛ · IVC(t)
+                                    </div>
+                                </article>
+                            </div>
+                        )}
+                    </main>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
