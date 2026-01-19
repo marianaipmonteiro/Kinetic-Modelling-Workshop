@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Growth And Death Rate</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    
+    <style>
+        body { font-family: 'Inter', system-ui, -apple-system, sans-serif; }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-900">
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useMemo, useEffect, useRef } = React;
+
+        // --- Icons ---
+        const Icons = {
+            Activity: ({ size = 24, className = "" }) => (
+                <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>
+                    <path d="M22 12h-4l-3 9L9 3l-3 9H2"></path>
+                </svg>
+            ),
+            Settings: ({ size = 24, className = "" }) => (
+                <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>
+                    <circle cx="12" cy="12" r="3"></circle>
+                    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+                </svg>
+            ),
+        };
+
+        // --- Logic ---
+
+        /**
+         * Generates simulation data based on user-provided kinetics.
+         * @param {Object} params - The simulation parameters (kinetic constants, rates, initial conditions).
+         * @returns {Array<Object>} Array of data points containing time, concentrations, and rates.
+         */
+        const generateData = (params) => {
+            const steps = 400; // High resolution for stability
+            const dt = params.duration / steps;
+            const data = [];
+            
+            // State Variables: Type number
+            let Xv = params.initialCells;
+            let Glc = params.initialGlucose;
+            let Asn = params.initialAsn;
+            let Lac = params.initialLac;
+            let Amm = params.initialAmm;
+            let IVC = 0;
+
+            // Push initial state
+            data.push({
+                time: 0,
+                Xv: Xv,
+                Glc: Glc,
+                Asn: Asn,
+                Lac: Lac,
+                Amm: Amm,
+                mu: 0,
+                mu_d: 0
+            });
+
+            for (let i = 1; i <= steps; i++) {
+                const t = i * dt;
+                
+                // --- 1. Calculate Limitation Factors (flim) ---
+                // flim = (Glc / (Kglc + Glc)) * (Asn / (Kasn + Asn))
+                const f_glc = Glc / (params.Kglc + Glc);
+                const f_asn = Asn / (params.Kasn + Asn);
+                const flim = f_glc * f_asn;
+
+                // --- 2. Calculate Inhibition Factors (finh) ---
+                // finh = (KIamm / (KIamm + Amm)) * (KIlac / (KIlac + Lac))
+                const f_inh_amm = params.KIamm / (params.KIamm + Amm);
+                const f_inh_lac = params.KIlac / (params.KIlac + Lac);
+                const finh = f_inh_amm * f_inh_lac;
+
+                // --- 3. Calculate Specific Rates ---
+                // mu = mu_max * flim * finh
+                const mu = params.mu_max * flim * finh;
+
+                // mu_d = mu_d_max * (Amm / (Kd_amm + Amm))
+                const mu_d = params.mu_d_max * (Amm / (params.Kd_amm + Amm));
+
+                // --- 4. Integration (Euler) ---
+                
+                // dX/dt = (mu - mu_d) * Xv
+                const net_growth_rate = (mu - mu_d);
+                const dX = net_growth_rate * Xv * dt;
+                const prevXv = Xv;
+                Xv = Math.max(0, Xv + dX);
+
+                // dIVC (Trapezoidal approximation)
+                const dIVC = ((prevXv + Xv) / 2) * dt;
+                IVC += dIVC;
+
+                // Metabolite Consumption/Production (q * Xv * dt)
+                // Assuming constant specific rates q for simplicity in this demo, 
+                // typically q is coupled to mu (q = mu/Y). 
+                // We use the inputs provided as constant q values.
+                
+                const dGlc = params.qGlc * Xv * dt;
+                const dAsn = params.qAsn * Xv * dt;
+                const dLac = params.qLac * Xv * dt;
+                const dAmm = params.qAmm * Xv * dt;
+
+                Glc = Math.max(0, Glc - dGlc);
+                Asn = Math.max(0, Asn - dAsn);
+                Lac = Lac + dLac; // Accumulates
+                Amm = Amm + dAmm; // Accumulates
+
+                data.push({
+                    time: Number(t.toFixed(2)),
+                    Xv: Number(Xv.toFixed(3)),
+                    Glc: Number(Glc.toFixed(2)),
+                    Asn: Number(Asn.toFixed(2)),
+                    Lac: Number(Lac.toFixed(2)),
+                    Amm: Number(Amm.toFixed(2)),
+                    mu: Number(mu.toFixed(3)),
+                    mu_d: Number(mu_d.toFixed(3))
+                });
+            }
+            return data;
+        };
+
+        // --- Components ---
+
+        const InputSlider = ({ label, value, min, max, step, unit, onChange, description }) => (
+            <div className="mb-3">
+                <div className="flex justify-between items-center mb-0.5">
+                    <label className="text-[10px] font-bold text-slate-700 uppercase tracking-wider">{label}</label>
+                    <span className="text-[10px] font-mono text-blue-600 bg-blue-50 px-1.5 py-0.5 rounded">{value} {unit}</span>
+                </div>
+                <input
+                    type="range"
+                    min={min}
+                    max={max}
+                    step={step}
+                    value={value}
+                    onChange={(e) => onChange(parseFloat(e.target.value))}
+                    className="w-full h-1.5 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-blue-600 hover:accent-blue-500"
+                />
+            </div>
+        );
+
+        const CustomLineChart = ({ data, xKey, yKeys, colors, labels, xLabel, yLabel, title }) => {
+            const containerRef = useRef(null);
+            const [dims, setDims] = useState({ width: 0, height: 220 });
+
+            useEffect(() => {
+                const updateDims = () => {
+                    if (containerRef.current) {
+                        setDims({ width: containerRef.current.offsetWidth, height: 220 });
+                    }
+                };
+                setTimeout(updateDims, 0);
+                window.addEventListener('resize', updateDims);
+                return () => window.removeEventListener('resize', updateDims);
+            }, []);
+
+            const padding = { top: 20, right: 20, bottom: 35, left: 45 };
+            const chartWidth = dims.width - padding.left - padding.right;
+            const chartHeight = dims.height - padding.top - padding.bottom;
+
+            const xMax = Math.max(...data.map(d => d[xKey]));
+            const yMax = Math.max(...data.flatMap(d => yKeys.map(k => d[k])));
+            const yMin = Math.min(0, ...data.flatMap(d => yKeys.map(k => d[k]))); // Allow 0 base
+
+            // Avoid division by zero if flat line
+            const yRange = yMax - yMin || 1; 
+
+            const xScale = (val) => (val / xMax) * chartWidth;
+            const yScale = (val) => chartHeight - ((val - yMin) / yRange) * chartHeight;
+
+            const xTicks = [0, xMax / 2, xMax];
+            const yTicks = [yMin, (yMax + yMin)/2, yMax];
+
+            return (
+                <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm" ref={containerRef}>
+                    <h3 className="text-xs font-bold text-slate-800 mb-2">{title}</h3>
+                    <div className="relative" style={{ height: dims.height }}>
+                        {dims.width > 0 && (
+                        <svg width={dims.width} height={dims.height} className="overflow-visible">
+                            <g transform={`translate(${padding.left}, ${padding.top})`}>
+                                {/* Axes */}
+                                <line x1={0} y1={chartHeight} x2={chartWidth} y2={chartHeight} stroke="#cbd5e1" strokeWidth="1" />
+                                <line x1={0} y1={0} x2={0} y2={chartHeight} stroke="#cbd5e1" strokeWidth="1" />
+                                
+                                {/* Ticks */}
+                                {yTicks.map((tick, i) => (
+                                    <g key={`y-${i}`}>
+                                        <line x1={0} y1={yScale(tick)} x2={chartWidth} y2={yScale(tick)} stroke="#f1f5f9" strokeDasharray="3 3" />
+                                        <text x={-8} y={yScale(tick) + 3} textAnchor="end" className="text-[9px] fill-slate-400 font-mono">{tick.toFixed(2)}</text>
+                                    </g>
+                                ))}
+                                {xTicks.map((tick, i) => (
+                                    <g key={`x-${i}`}>
+                                        <text x={xScale(tick)} y={chartHeight + 15} textAnchor="middle" className="text-[9px] fill-slate-400 font-mono">{tick.toFixed(1)}</text>
+                                    </g>
+                                ))}
+
+                                {/* Labels */}
+                                <text x={chartWidth / 2} y={chartHeight + 30} textAnchor="middle" className="text-[10px] fill-slate-500 font-medium">{xLabel}</text>
+                                <text x={-chartHeight / 2} y={-32} transform="rotate(-90)" textAnchor="middle" className="text-[10px] fill-slate-500 font-medium">{yLabel}</text>
+
+                                {/* Lines */}
+                                {yKeys.map((key, i) => {
+                                    const pathD = data.reduce((acc, point, idx) => {
+                                        const x = xScale(point[xKey]);
+                                        const y = yScale(point[key]);
+                                        return idx === 0 ? `M ${x},${y}` : `${acc} L ${x},${y}`;
+                                    }, "");
+                                    return <path key={key} d={pathD} fill="none" stroke={colors[i]} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />;
+                                })}
+                            </g>
+                        </svg>
+                        )}
+                        {/* Legend */}
+                        <div className="absolute top-0 right-0 flex gap-3 bg-white/80 p-1 rounded">
+                            {labels.map((label, i) => (
+                                <div key={label} className="flex items-center gap-1">
+                                    <div className="w-2 h-2 rounded-full" style={{ backgroundColor: colors[i] }}></div>
+                                    <span className="text-[9px] font-semibold text-slate-600">{label}</span>
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        const App = () => {
+            // Updated Parameters State with new Kinetic Constants
+            const [params, setParams] = useState({
+                duration: 12,
+                initialCells: 0.5,
+                // Kinetic Max Rates
+                mu_max: 0.8,
+                mu_d_max: 0.2, // Max death rate
+                // Monod Constants (Saturation)
+                Kglc: 1.5,
+                Kasn: 0.5,
+                // Inhibition Constants (Toxicity)
+                KIamm: 15.0, // Ammonia inhibition on growth
+                KIlac: 60.0, // Lactate inhibition on growth
+                Kd_amm: 5.0, // Ammonia constant for death activation
+                // Specific Production/Consumption Rates (q)
+                qGlc: 2.5,
+                qAsn: 0.8,
+                qLac: 2.0,
+                qAmm: 0.6,
+                // Initial Concentrations
+                initialGlucose: 50,
+                initialAsn: 10,
+                initialLac: 0,
+                initialAmm: 0,
+            });
+
+            const data = useMemo(() => generateData(params), [params]);
+
+            return (
+                <div className="min-h-screen bg-slate-50 text-slate-900 pb-12">
+                    <header className="bg-white border-b border-slate-200 sticky top-0 z-10 shadow-sm">
+                        <div className="max-w-7xl mx-auto px-4 h-14 flex items-center justify-between">
+                            <div className="flex items-center gap-2 text-blue-700">
+                                <Icons.Activity />
+                                <h1 className="text-lg font-bold tracking-tight">Kinetics: <span className="font-normal text-slate-600">Double Monod & Toxicity</span></h1>
+                            </div>
+                        </div>
+                    </header>
+
+                    <main className="max-w-7xl mx-auto px-4 py-6">
+                        <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
+                            
+                            {/* Controls Column */}
+                            <div className="lg:col-span-1 space-y-4 h-fit overflow-y-auto max-h-[calc(100vh-6rem)] pr-2 custom-scrollbar">
+                                
+                                <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+                                    <div className="flex items-center gap-2 mb-3 pb-2 border-b border-slate-100">
+                                        <Icons.Settings size={16} className="text-slate-400"/>
+                                        <h2 className="text-xs font-bold uppercase text-slate-500">Growth Limits (Monod)</h2>
+                                    </div>
+                                    <InputSlider label="μ Max" value={params.mu_max} min={0.1} max={2.0} step={0.1} unit="d⁻¹" onChange={(v) => setParams(p => ({...p, mu_max: v}))} />
+                                    <InputSlider label="K_glc (Glucose)" value={params.Kglc} min={0.1} max={10} step={0.1} unit="mM" onChange={(v) => setParams(p => ({...p, Kglc: v}))} />
+                                    <InputSlider label="K_asn (Asparagine)" value={params.Kasn} min={0.1} max={5} step={0.1} unit="mM" onChange={(v) => setParams(p => ({...p, Kasn: v}))} />
+                                </div>
+
+                                <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+                                    <div className="flex items-center gap-2 mb-3 pb-2 border-b border-slate-100">
+                                        <Icons.Settings size={16} className="text-slate-400"/>
+                                        <h2 className="text-xs font-bold uppercase text-slate-500">Inhibition & Death</h2>
+                                    </div>
+                                    <InputSlider label="KI_amm (Growth Inh)" value={params.KIamm} min={1} max={50} step={1} unit="mM" onChange={(v) => setParams(p => ({...p, KIamm: v}))} />
+                                    <InputSlider label="KI_lac (Growth Inh)" value={params.KIlac} min={10} max={100} step={5} unit="mM" onChange={(v) => setParams(p => ({...p, KIlac: v}))} />
+                                    <div className="my-2 border-t border-slate-100"></div>
+                                    <InputSlider label="μ_d Max (Death)" value={params.mu_d_max} min={0.0} max={1.0} step={0.05} unit="d⁻¹" onChange={(v) => setParams(p => ({...p, mu_d_max: v}))} />
+                                    <InputSlider label="Kd_amm (Death Act)" value={params.Kd_amm} min={1} max={20} step={1} unit="mM" onChange={(v) => setParams(p => ({...p, Kd_amm: v}))} />
+                                </div>
+
+                                <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+                                    <div className="flex items-center gap-2 mb-3 pb-2 border-b border-slate-100">
+                                        <Icons.Settings size={16} className="text-slate-400"/>
+                                        <h2 className="text-xs font-bold uppercase text-slate-500">Stoichiometry (q)</h2>
+                                    </div>
+                                    <InputSlider label="q_Glc" value={params.qGlc} min={0} max={5} step={0.1} unit="pmol/c/d" onChange={(v) => setParams(p => ({...p, qGlc: v}))} />
+                                    <InputSlider label="q_Asn" value={params.qAsn} min={0} max={3} step={0.1} unit="pmol/c/d" onChange={(v) => setParams(p => ({...p, qAsn: v}))} />
+                                    <InputSlider label="q_Amm" value={params.qAmm} min={0} max={3} step={0.1} unit="pmol/c/d" onChange={(v) => setParams(p => ({...p, qAmm: v}))} />
+                                    <InputSlider label="q_Lac" value={params.qLac} min={0} max={5} step={0.1} unit="pmol/c/d" onChange={(v) => setParams(p => ({...p, qLac: v}))} />
+                                </div>
+                            </div>
+
+                            {/* Charts Column */}
+                            <div className="lg:col-span-3 grid grid-cols-1 md:grid-cols-2 gap-4">
+                                
+                                <CustomLineChart 
+                                    data={data}
+                                    title="1. Kinetic Rates (Growth vs Death)"
+                                    xKey="time"
+                                    yKeys={['mu', 'mu_d']}
+                                    colors={['#16a34a', '#dc2626']}
+                                    labels={['μ (Growth)', 'μ_d (Death)']}
+                                    xLabel="Time (d)"
+                                    yLabel="Rate (1/d)"
+                                />
+
+                                <CustomLineChart 
+                                    data={data}
+                                    title="2. Viable Cell Density"
+                                    xKey="time"
+                                    yKeys={['Xv']}
+                                    colors={['#2563eb']}
+                                    labels={['VCD (10⁶/mL)']}
+                                    xLabel="Time (d)"
+                                    yLabel="VCD"
+                                />
+
+                                <CustomLineChart 
+                                    data={data}
+                                    title="3. Substrates (Glucose & Asparagine)"
+                                    xKey="time"
+                                    yKeys={['Glc', 'Asn']}
+                                    colors={['#2563eb', '#9333ea']}
+                                    labels={['Glucose', 'Asparagine']}
+                                    xLabel="Time (d)"
+                                    yLabel="Conc. (mM)"
+                                />
+
+                                <CustomLineChart 
+                                    data={data}
+                                    title="4. Byproducts (Lactate & Ammonia)"
+                                    xKey="time"
+                                    yKeys={['Lac', 'Amm']}
+                                    colors={['#f59e0b', '#dc2626']}
+                                    labels={['Lactate', 'Ammonia']}
+                                    xLabel="Time (d)"
+                                    yLabel="Conc. (mM)"
+                                />
+                            </div>
+
+                        </div>
+                    </main>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
