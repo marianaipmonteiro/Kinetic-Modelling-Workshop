@@ -37,10 +37,42 @@
         // --- Logic ---
 
         /**
-         * Generates simulation data based on user-provided kinetics.
-         * @param {Object} params - The simulation parameters (kinetic constants, rates, initial conditions).
+         * Batch version of the workshop kinetic model (F_in = F_out = 0, constant V).
+         * Units: time [d], Xv [10⁶ cells/mL], concentrations [mM],
+         * specific rates q [pmol/cell/d] (negative = consumption), yields Y_x/s [10⁶ cells/µmol],
+         * mAb [mg/L], q_mAb [pg/cell/d] (pg/cell/d × 10⁶ cells/mL = mg/L/d).
+         * @param {Object} params - Kinetic constants, yields, maintenance terms and initial conditions.
          * @returns {Array<Object>} Array of data points containing time, concentrations, and rates.
          */
+        const calcRates = (p, Glc, Asn, Lac, Amm) => {
+            // flim = (Glc / (Kglc + Glc)) * (Asn / (Kasn + Asn))
+            const flim = (Glc / (p.Kglc + Glc)) * (Asn / (p.Kasn + Asn));
+            // finh = (KIlac / (KIlac + Lac)) * (KIamm / (KIamm + Amm))
+            const finh = (p.KIlac / (p.KIlac + Lac)) * (p.KIamm / (p.KIamm + Amm));
+            // mu = mu_max * flim * finh
+            const mu = p.mu_max * flim * finh;
+            // mu_d = mu_d_max * (Amm / (Kd_amm + Amm))
+            const mu_d = p.mu_d_max * (Amm / (p.Kd_amm + Amm));
+
+            // q_glc = -mu/Y_x/glc - m_glc
+            const qGlc = -mu / p.Yx_glc - p.m_glc;
+            // q_lac = (mu/Y_x/lac - Y_lac/glc * q_glc) * (LACmax1 - Lac)/LACmax1 + m_lac * (LACmax2 - Lac)/LACmax2
+            const qLac = (mu / p.Yx_lac - p.Ylac_glc * qGlc) * (p.LACmax1 - Lac) / p.LACmax1
+                       + p.m_lac * (p.LACmax2 - Lac) / p.LACmax2;
+            // Asparagine coupled to aspartate (notebook), coupling solved in closed form:
+            // q_asn = mu * (-1/Y_x/asn + Y_asn/asp / Y_x/asp) / (1 + Y_asn/asp * Y_asp/asn)
+            const qAsn = mu * (-1 / p.Yx_asn + FIXED.Yasn_asp / FIXED.Yx_asp) / (1 + FIXED.Yasn_asp * FIXED.Yasp_asn);
+            // q_amm = mu / Y_x/amm (production tied to growth)
+            const qAmm = mu / p.Yx_amm;
+            // q_mAb = Y_mAb/mu * mu + Y_mAb/Xv   [pg/cell/d]
+            const qmAb = p.YmAb_mu * mu + p.YmAb_Xv;
+
+            return { mu, mu_d, qGlc, qLac, qAsn, qAmm, qmAb };
+        };
+
+        // Fixed aspartate-coupling constants from the notebook (no sliders)
+        const FIXED = { Yx_asp: 3.59, Yasp_asn: 0.126, Yasn_asp: 0.1 };
+
         const generateData = (params) => {
             const steps = 400; // High resolution for stability
             const dt = params.duration / steps;
@@ -52,79 +84,37 @@
             let Asn = params.initialAsn;
             let Lac = params.initialLac;
             let Amm = params.initialAmm;
-            let IVC = 0;
+            let mAb = params.initialmAb;
 
-            // Push initial state
-            data.push({
-                time: 0,
-                Xv: Xv,
-                Glc: Glc,
-                Asn: Asn,
-                Lac: Lac,
-                Amm: Amm,
-                mu: 0,
-                mu_d: 0
-            });
-
-            for (let i = 1; i <= steps; i++) {
+            for (let i = 0; i <= steps; i++) {
                 const t = i * dt;
-                
-                // --- 1. Calculate Limitation Factors (flim) ---
-                // flim = (Glc / (Kglc + Glc)) * (Asn / (Kasn + Asn))
-                const f_glc = Glc / (params.Kglc + Glc);
-                const f_asn = Asn / (params.Kasn + Asn);
-                const flim = f_glc * f_asn;
 
-                // --- 2. Calculate Inhibition Factors (finh) ---
-                // finh = (KIamm / (KIamm + Amm)) * (KIlac / (KIlac + Lac))
-                const f_inh_amm = params.KIamm / (params.KIamm + Amm);
-                const f_inh_lac = params.KIlac / (params.KIlac + Lac);
-                const finh = f_inh_amm * f_inh_lac;
-
-                // --- 3. Calculate Specific Rates ---
-                // mu = mu_max * flim * finh
-                const mu = params.mu_max * flim * finh;
-
-                // mu_d = mu_d_max * (Amm / (Kd_amm + Amm))
-                const mu_d = params.mu_d_max * (Amm / (params.Kd_amm + Amm));
-
-                // --- 4. Integration (Euler) ---
-                
-                // dX/dt = (mu - mu_d) * Xv
-                const net_growth_rate = (mu - mu_d);
-                const dX = net_growth_rate * Xv * dt;
-                const prevXv = Xv;
-                Xv = Math.max(0, Xv + dX);
-
-                // dIVC (Trapezoidal approximation)
-                const dIVC = ((prevXv + Xv) / 2) * dt;
-                IVC += dIVC;
-
-                // Metabolite Consumption/Production (q * Xv * dt)
-                // Assuming constant specific rates q for simplicity in this demo, 
-                // typically q is coupled to mu (q = mu/Y). 
-                // We use the inputs provided as constant q values.
-                
-                const dGlc = params.qGlc * Xv * dt;
-                const dAsn = params.qAsn * Xv * dt;
-                const dLac = params.qLac * Xv * dt;
-                const dAmm = params.qAmm * Xv * dt;
-
-                Glc = Math.max(0, Glc - dGlc);
-                Asn = Math.max(0, Asn - dAsn);
-                Lac = Lac + dLac; // Accumulates
-                Amm = Amm + dAmm; // Accumulates
+                // Rates evaluated from the state at the start of the step (also gives mu, mu_d at t = 0)
+                const r = calcRates(params, Glc, Asn, Lac, Amm);
 
                 data.push({
                     time: Number(t.toFixed(2)),
                     Xv: Number(Xv.toFixed(3)),
                     Glc: Number(Glc.toFixed(2)),
-                    Asn: Number(Asn.toFixed(2)),
+                    Asn: Number(Asn.toFixed(3)),
                     Lac: Number(Lac.toFixed(2)),
-                    Amm: Number(Amm.toFixed(2)),
-                    mu: Number(mu.toFixed(3)),
-                    mu_d: Number(mu_d.toFixed(3))
+                    Amm: Number(Amm.toFixed(3)),
+                    mAb: Number(mAb.toFixed(2)),
+                    mu: Number(r.mu.toFixed(3)),
+                    mu_d: Number(r.mu_d.toFixed(3))
                 });
+                if (i === steps) break;
+
+                // --- Explicit Euler, all updates use Xv from the start of the step ---
+                const X0 = Xv;
+                // dXv/dt = (mu - mu_d) * Xv
+                Xv  = Math.max(0, X0 + (r.mu - r.mu_d) * X0 * dt);
+                // d[S]/dt = q_S * Xv
+                Glc = Math.max(0, Glc + r.qGlc * X0 * dt);
+                Asn = Math.max(0, Asn + r.qAsn * X0 * dt);
+                Lac = Math.max(0, Lac + r.qLac * X0 * dt);
+                Amm = Amm + r.qAmm * X0 * dt;
+                mAb = mAb + r.qmAb * X0 * dt;
             }
             return data;
         };
@@ -134,8 +124,8 @@
         const InputSlider = ({ label, value, min, max, step, unit, onChange, description }) => (
             <div className="mb-3">
                 <div className="flex justify-between items-center mb-0.5">
-                    <label className="text-[10px] font-bold text-slate-700 uppercase tracking-wider">{label}</label>
-                    <span className="text-[10px] font-mono text-blue-600 bg-blue-50 px-1.5 py-0.5 rounded">{value} {unit}</span>
+                    <label className="text-[10px] font-bold text-slate-700 tracking-wider">{label}</label>
+                    <span className="text-[10px] font-mono text-blue-600 bg-blue-50 px-1.5 py-0.5 rounded">{Number(value.toPrecision(4))} {unit}</span>
                 </div>
                 <input
                     type="range"
@@ -164,7 +154,7 @@
                 return () => window.removeEventListener('resize', updateDims);
             }, []);
 
-            const padding = { top: 20, right: 20, bottom: 35, left: 45 };
+            const padding = { top: 20, right: 20, bottom: 35, left: 55 };
             const chartWidth = dims.width - padding.left - padding.right;
             const chartHeight = dims.height - padding.top - padding.bottom;
 
@@ -196,7 +186,7 @@
                                 {yTicks.map((tick, i) => (
                                     <g key={`y-${i}`}>
                                         <line x1={0} y1={yScale(tick)} x2={chartWidth} y2={yScale(tick)} stroke="#f1f5f9" strokeDasharray="3 3" />
-                                        <text x={-8} y={yScale(tick) + 3} textAnchor="end" className="text-[9px] fill-slate-400 font-mono">{tick.toFixed(2)}</text>
+                                        <text x={-8} y={yScale(tick) + 3} textAnchor="end" className="text-[9px] fill-slate-400 font-mono">{tick.toFixed(Math.abs(yMax) >= 100 ? 0 : Math.abs(yMax) >= 10 ? 1 : 2)}</text>
                                     </g>
                                 ))}
                                 {xTicks.map((tick, i) => (
@@ -207,7 +197,7 @@
 
                                 {/* Labels */}
                                 <text x={chartWidth / 2} y={chartHeight + 30} textAnchor="middle" className="text-[10px] fill-slate-500 font-medium">{xLabel}</text>
-                                <text x={-chartHeight / 2} y={-32} transform="rotate(-90)" textAnchor="middle" className="text-[10px] fill-slate-500 font-medium">{yLabel}</text>
+                                <text x={-chartHeight / 2} y={-42} transform="rotate(-90)" textAnchor="middle" className="text-[10px] fill-slate-500 font-medium">{yLabel}</text>
 
                                 {/* Lines */}
                                 {yKeys.map((key, i) => {
@@ -239,27 +229,33 @@
             // Updated Parameters State with new Kinetic Constants
             const [params, setParams] = useState({
                 duration: 12,
-                initialCells: 0.5,
-                // Kinetic Max Rates
-                mu_max: 0.8,
-                mu_d_max: 0.2, // Max death rate
-                // Monod Constants (Saturation)
-                Kglc: 1.5,
-                Kasn: 0.5,
-                // Inhibition Constants (Toxicity)
-                KIamm: 15.0, // Ammonia inhibition on growth
-                KIlac: 60.0, // Lactate inhibition on growth
-                Kd_amm: 5.0, // Ammonia constant for death activation
-                // Specific Production/Consumption Rates (q)
-                qGlc: 2.5,
-                qAsn: 0.8,
-                qLac: 2.0,
-                qAmm: 0.6,
-                // Initial Concentrations
-                initialGlucose: 50,
-                initialAsn: 10,
-                initialLac: 0,
-                initialAmm: 0,
+                // Kinetic constants (notebook literature parameters)
+                mu_max: 0.72,     // d⁻¹
+                mu_d_max: 0.36,   // d⁻¹
+                Kglc: 10,         // mM
+                Kasn: 2,          // mM
+                KIlac: 1000,      // mM
+                KIamm: 3.16935,   // mM
+                Kd_amm: 14.283,   // mM
+                // Yields [10⁶ cells/µmol] and maintenance [pmol/cell/d]
+                Yx_glc: 1.0115,
+                m_glc: 0.8239,
+                Yx_lac: 0.0545539,
+                Ylac_glc: 1.56,   // mol/mol
+                LACmax1: 21.1983, // mM
+                LACmax2: 16,      // mM
+                m_lac: 4.4941,
+                Yx_asn: 0.76824,
+                Yx_amm: 2.36299,
+                YmAb_mu: 3.38956, // pg/cell
+                YmAb_Xv: 9.90523, // pg/cell/d
+                // Initial conditions
+                initialCells: 0.2, // 10⁶ cells/mL
+                initialGlucose: 36,
+                initialAsn: 6.09,
+                initialLac: 1.39,
+                initialAmm: 0.1,
+                initialmAb: 2.77,  // mg/L
             });
 
             const data = useMemo(() => generateData(params), [params]);
@@ -276,6 +272,7 @@
                     </header>
 
                     <main className="max-w-7xl mx-auto px-4 py-6">
+                        <p className="text-xs text-slate-500 mb-4">Batch version of the workshop model (no feeding or sampling), with the notebook's literature parameters.</p>
                         <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
                             
                             {/* Controls Column */}
@@ -286,9 +283,9 @@
                                         <Icons.Settings size={16} className="text-slate-400"/>
                                         <h2 className="text-xs font-bold uppercase text-slate-500">Growth Limits (Monod)</h2>
                                     </div>
-                                    <InputSlider label="μ Max" value={params.mu_max} min={0.1} max={2.0} step={0.1} unit="d⁻¹" onChange={(v) => setParams(p => ({...p, mu_max: v}))} />
-                                    <InputSlider label="K_glc (Glucose)" value={params.Kglc} min={0.1} max={10} step={0.1} unit="mM" onChange={(v) => setParams(p => ({...p, Kglc: v}))} />
-                                    <InputSlider label="K_asn (Asparagine)" value={params.Kasn} min={0.1} max={5} step={0.1} unit="mM" onChange={(v) => setParams(p => ({...p, Kasn: v}))} />
+                                    <InputSlider label="μ Max" value={params.mu_max} min={0.144} max={3.6} step={0.0288} unit="d⁻¹" onChange={(v) => setParams(p => ({...p, mu_max: v}))} />
+                                    <InputSlider label="K_glc (Glucose)" value={params.Kglc} min={2.0} max={50.0} step={0.4} unit="mM" onChange={(v) => setParams(p => ({...p, Kglc: v}))} />
+                                    <InputSlider label="K_asn (Asparagine)" value={params.Kasn} min={0.4} max={10.0} step={0.08} unit="mM" onChange={(v) => setParams(p => ({...p, Kasn: v}))} />
                                 </div>
 
                                 <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
@@ -296,22 +293,33 @@
                                         <Icons.Settings size={16} className="text-slate-400"/>
                                         <h2 className="text-xs font-bold uppercase text-slate-500">Inhibition & Death</h2>
                                     </div>
-                                    <InputSlider label="KI_amm (Growth Inh)" value={params.KIamm} min={1} max={50} step={1} unit="mM" onChange={(v) => setParams(p => ({...p, KIamm: v}))} />
-                                    <InputSlider label="KI_lac (Growth Inh)" value={params.KIlac} min={10} max={100} step={5} unit="mM" onChange={(v) => setParams(p => ({...p, KIlac: v}))} />
+                                    <InputSlider label="KI_amm (Growth Inh)" value={params.KIamm} min={0.63387} max={15.8468} step={0.126774} unit="mM" onChange={(v) => setParams(p => ({...p, KIamm: v}))} />
+                                    <InputSlider label="KI_lac (Growth Inh)" value={params.KIlac} min={10} max={2000} step={10} unit="mM" onChange={(v) => setParams(p => ({...p, KIlac: v}))} />
                                     <div className="my-2 border-t border-slate-100"></div>
-                                    <InputSlider label="μ_d Max (Death)" value={params.mu_d_max} min={0.0} max={1.0} step={0.05} unit="d⁻¹" onChange={(v) => setParams(p => ({...p, mu_d_max: v}))} />
-                                    <InputSlider label="Kd_amm (Death Act)" value={params.Kd_amm} min={1} max={20} step={1} unit="mM" onChange={(v) => setParams(p => ({...p, Kd_amm: v}))} />
+                                    <InputSlider label="μ_d Max (Death)" value={params.mu_d_max} min={0.072} max={1.8} step={0.0144} unit="d⁻¹" onChange={(v) => setParams(p => ({...p, mu_d_max: v}))} />
+                                    <InputSlider label="Kd_amm (Death Act)" value={params.Kd_amm} min={2.8566} max={71.415} step={0.57132} unit="mM" onChange={(v) => setParams(p => ({...p, Kd_amm: v}))} />
                                 </div>
 
                                 <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
                                     <div className="flex items-center gap-2 mb-3 pb-2 border-b border-slate-100">
                                         <Icons.Settings size={16} className="text-slate-400"/>
-                                        <h2 className="text-xs font-bold uppercase text-slate-500">Stoichiometry (q)</h2>
+                                        <h2 className="text-xs font-bold uppercase text-slate-500">Specific Rates (Yields & Maintenance)</h2>
                                     </div>
-                                    <InputSlider label="q_Glc" value={params.qGlc} min={0} max={5} step={0.1} unit="pmol/c/d" onChange={(v) => setParams(p => ({...p, qGlc: v}))} />
-                                    <InputSlider label="q_Asn" value={params.qAsn} min={0} max={3} step={0.1} unit="pmol/c/d" onChange={(v) => setParams(p => ({...p, qAsn: v}))} />
-                                    <InputSlider label="q_Amm" value={params.qAmm} min={0} max={3} step={0.1} unit="pmol/c/d" onChange={(v) => setParams(p => ({...p, qAmm: v}))} />
-                                    <InputSlider label="q_Lac" value={params.qLac} min={0} max={5} step={0.1} unit="pmol/c/d" onChange={(v) => setParams(p => ({...p, qLac: v}))} />
+                                    <InputSlider label="Y_x/glc" value={params.Yx_glc} min={0.2023} max={5.0575} step={0.04046} unit="10⁶ c/µmol" onChange={(v) => setParams(p => ({...p, Yx_glc: v}))} />
+                                    <InputSlider label="m_glc" value={params.m_glc} min={0.16478} max={4.1195} step={0.032956} unit="pmol/c/d" onChange={(v) => setParams(p => ({...p, m_glc: v}))} />
+                                    <div className="my-2 border-t border-slate-100"></div>
+                                    <InputSlider label="Y_x/lac" value={params.Yx_lac} min={0.0109108} max={0.272769} step={0.00218216} unit="10⁶ c/µmol" onChange={(v) => setParams(p => ({...p, Yx_lac: v}))} />
+                                    <InputSlider label="Y_lac/glc" value={params.Ylac_glc} min={0.3} max={2.0} step={0.01} unit="mol/mol" onChange={(v) => setParams(p => ({...p, Ylac_glc: v}))} />
+                                    <InputSlider label="LACmax1" value={params.LACmax1} min={4.23966} max={105.992} step={0.847932} unit="mM" onChange={(v) => setParams(p => ({...p, LACmax1: v}))} />
+                                    <InputSlider label="LACmax2" value={params.LACmax2} min={3.2} max={80.0} step={0.64} unit="mM" onChange={(v) => setParams(p => ({...p, LACmax2: v}))} />
+                                    <InputSlider label="m_lac" value={params.m_lac} min={0.89882} max={22.4705} step={0.179764} unit="pmol/c/d" onChange={(v) => setParams(p => ({...p, m_lac: v}))} />
+                                    <div className="my-2 border-t border-slate-100"></div>
+                                    <InputSlider label="Y_x/asn" value={params.Yx_asn} min={0.153648} max={3.8412} step={0.0307296} unit="10⁶ c/µmol" onChange={(v) => setParams(p => ({...p, Yx_asn: v}))} />
+                                    <InputSlider label="Y_x/amm" value={params.Yx_amm} min={0.472598} max={11.8149} step={0.0945196} unit="10⁶ c/µmol" onChange={(v) => setParams(p => ({...p, Yx_amm: v}))} />
+                                    <div className="my-2 border-t border-slate-100"></div>
+                                    <InputSlider label="Y_mAb/μ" value={params.YmAb_mu} min={0.677912} max={16.9478} step={0.135582} unit="pg/cell" onChange={(v) => setParams(p => ({...p, YmAb_mu: v}))} />
+                                    <InputSlider label="Y_mAb/Xv" value={params.YmAb_Xv} min={1.98105} max={49.5262} step={0.396209} unit="pg/c/d" onChange={(v) => setParams(p => ({...p, YmAb_Xv: v}))} />
+                                    <p className="text-[10px] text-slate-400 mt-2">Fixed (Asn–Asp coupling): Y_x/asp = 3.59, Y_asp/asn = 0.126, Y_asn/asp = 0.1</p>
                                 </div>
                             </div>
 
@@ -335,9 +343,9 @@
                                     xKey="time"
                                     yKeys={['Xv']}
                                     colors={['#2563eb']}
-                                    labels={['VCD (10⁶/mL)']}
+                                    labels={['VCD (10⁶ cells/mL)']}
                                     xLabel="Time (d)"
-                                    yLabel="VCD"
+                                    yLabel="VCD (10⁶ cells/mL)"
                                 />
 
                                 <CustomLineChart 
@@ -360,6 +368,17 @@
                                     labels={['Lactate', 'Ammonia']}
                                     xLabel="Time (d)"
                                     yLabel="Conc. (mM)"
+                                />
+
+                                <CustomLineChart 
+                                    data={data}
+                                    title="5. Antibody (mAb)"
+                                    xKey="time"
+                                    yKeys={['mAb']}
+                                    colors={['#0d9488']}
+                                    labels={['mAb (mg/L)']}
+                                    xLabel="Time (d)"
+                                    yLabel="mAb (mg/L)"
                                 />
                             </div>
 

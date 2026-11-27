@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Bioprocess Kinetics: Multi-Metabolite Simulation</title>
+    <title>Data analysis: IVC and specific rates</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
     <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
@@ -53,9 +53,30 @@
 
         // --- Logic ---
 
+        // Workshop model, batch, WITHOUT cell death (mu_d = 0), so mu_net = mu.
+        // Units: time [d], Xv [10⁶ cells/mL], concentrations [mM], q [pmol/cell/d], Y_x/s [10⁶ cells/µmol].
+        const calcRates = (p, Glc, Asn, Lac, Amm) => {
+            // mu = mu_max * flim * finh
+            const flim = (Glc / (p.Kglc + Glc)) * (Asn / (p.Kasn + Asn));
+            const finh = (p.KIlac / (p.KIlac + Lac)) * (p.KIamm / (p.KIamm + Amm));
+            const mu = p.mu_max * flim * finh;
+            // Specific rates (negative = consumption), same expressions as 2_growth_death_rates.html
+            const qGlc = -mu / p.Yx_glc - p.m_glc;
+            const qLac = (mu / p.Yx_lac - p.Ylac_glc * qGlc) * (p.LACmax1 - Lac) / p.LACmax1
+                       + p.m_lac * (p.LACmax2 - Lac) / p.LACmax2;
+            // Asparagine coupled to aspartate (notebook), coupling solved in closed form
+            const qAsn = mu * (-1 / p.Yx_asn + FIXED.Yasn_asp / FIXED.Yx_asp) / (1 + FIXED.Yasn_asp * FIXED.Yasp_asn);
+            // Ammonia production tied to growth
+            const qAmm = mu / p.Yx_amm;
+            return { mu, qGlc, qLac, qAsn, qAmm };
+        };
+
+        // Fixed aspartate-coupling constants from the notebook (no sliders)
+        const FIXED = { Yx_asp: 3.59, Yasp_asn: 0.126, Yasn_asp: 0.1 };
+
         // Function: generateData
         // Input: params (Object)
-        // Output: Array<{time: number, xv: number, asn: number, amm: number...}>
+        // Output: Array<{time, xv, muNet, ivc, glucose, lactate, asn, amm}>
         const generateData = (params) => {
             const steps = 200; 
             const dt = params.duration / steps;
@@ -65,70 +86,37 @@
             let currentXv = params.initialCells;
             let currentGlucose = params.initialGlucose;
             let currentLactate = params.initialLactate;
-            // New Metabolites
             let currentAsn = params.initialAsn;
             let currentAmm = params.initialAmm;
 
-            data.push({
-                time: 0,
-                xv: Number(currentXv.toFixed(2)),
-                netGrowth: 0,
-                ivc: 0,
-                glucose: Number(currentGlucose.toFixed(2)),
-                lactate: Number(currentLactate.toFixed(2)),
-                asn: Number(currentAsn.toFixed(2)),
-                amm: Number(currentAmm.toFixed(2)),
-            });
-
-            for (let i = 1; i <= steps; i++) {
+            for (let i = 0; i <= steps; i++) {
                 const t = i * dt;
-                
-                // Monod Term: G / (Kg + G)
-                const monodFactor = currentGlucose / (params.Kg + currentGlucose);
-                // Inhibition Term: Ki / (Ki + L)
-                const inhibitionFactor = params.Ki / (params.Ki + currentLactate);
-                
-                const mu_eff = params.growthRate * monodFactor * inhibitionFactor;
-
-                // dX/dt = mu_eff * X * (1 - X/K)
-                const logisticFactor = (1 - (currentXv / params.carryingCapacity));
-                const dXdt = mu_eff * currentXv * Math.max(0, logisticFactor);
-
-                const dX = dXdt * dt;
-                const prevXv = currentXv;
-                currentXv += dX;
-
-                const dIVC = ((prevXv + currentXv) / 2) * dt;
-                currentIv += dIVC;
-
-                // Glucose (Consumption)
-                const dGlucose = params.qGlucose * dIVC;
-                currentGlucose = Math.max(0, currentGlucose - dGlucose);
-
-                // Lactate (Production with Shift)
-                const activeQLactate = (t >= params.lactateShiftTime) ? params.qLactateShift : params.qLactate;
-                const dLactate = activeQLactate * dIVC;
-                currentLactate = Math.max(0, currentLactate + dLactate);
-
-                // Asparagine (Consumption)
-                const dAsn = params.qAsn * dIVC;
-                currentAsn = Math.max(0, currentAsn - dAsn);
-
-                // Ammonia (Production)
-                const dAmm = params.qAmm * dIVC;
-                currentAmm = currentAmm + dAmm;
+                const r = calcRates(params, currentGlucose, currentAsn, currentLactate, currentAmm);
+                // mu_net = (1/Xv) * dXv/dt = mu - mu_d, with mu_d = 0 in this version
+                const muNet = r.mu;
 
                 data.push({
                     time: Number(t.toFixed(2)),
-                    xv: Number(currentXv.toFixed(2)),
-                    netGrowth: Number(dXdt.toFixed(3)),
-                    ivc: Number(currentIv.toFixed(2)),
+                    xv: Number(currentXv.toFixed(3)),
+                    muNet: Number(muNet.toFixed(3)),
+                    ivc: Number(currentIv.toFixed(3)),
                     glucose: Number(currentGlucose.toFixed(2)),
                     lactate: Number(currentLactate.toFixed(2)),
-                    asn: Number(currentAsn.toFixed(2)),
-                    amm: Number(currentAmm.toFixed(2)),
+                    asn: Number(currentAsn.toFixed(3)),
+                    amm: Number(currentAmm.toFixed(3)),
                 });
+                if (i === steps) break;
+
+                // Explicit Euler, all updates use Xv from the start of the step
+                const X0 = currentXv;
+                currentXv = Math.max(0, X0 + muNet * X0 * dt);
+                currentIv += ((X0 + currentXv) / 2) * dt; // trapezoidal IVC
+                currentGlucose = Math.max(0, currentGlucose + r.qGlc * X0 * dt);
+                currentLactate = Math.max(0, currentLactate + r.qLac * X0 * dt);
+                currentAsn = Math.max(0, currentAsn + r.qAsn * X0 * dt);
+                currentAmm = currentAmm + r.qAmm * X0 * dt;
             }
+
             return data;
         };
 
@@ -137,8 +125,8 @@
         const InputSlider = ({ label, value, min, max, step, unit, onChange, description }) => (
             <div className="mb-4">
                 <div className="flex justify-between items-center mb-1">
-                    <label className="text-xs font-semibold text-slate-700 uppercase tracking-wide">{label}</label>
-                    <span className="text-xs font-mono text-slate-600 bg-slate-100 px-2 py-0.5 rounded">{value} {unit}</span>
+                    <label className="text-xs font-semibold text-slate-700 tracking-wide">{label}</label>
+                    <span className="text-xs font-mono text-slate-600 bg-slate-100 px-2 py-0.5 rounded">{Number(value.toPrecision(4))} {unit}</span>
                 </div>
                 <input
                     type="range"
@@ -172,7 +160,7 @@
                 };
             }, []);
 
-            const padding = { top: 20, right: 20, bottom: 40, left: 50 };
+            const padding = { top: 20, right: 20, bottom: 40, left: 55 };
             const chartWidth = dims.width - padding.left - padding.right;
             const chartHeight = dims.height - padding.top - padding.bottom;
 
@@ -211,7 +199,7 @@
                                     </g>
                                 ))}
                                 <text x={chartWidth / 2} y={chartHeight + 35} textAnchor="middle" className="text-xs fill-slate-500 font-medium">{xLabel}</text>
-                                <text x={-chartHeight / 2} y={-35} transform="rotate(-90)" textAnchor="middle" className="text-xs fill-slate-500 font-medium">{yLabel}</text>
+                                <text x={-chartHeight / 2} y={-42} transform="rotate(-90)" textAnchor="middle" className="text-xs fill-slate-500 font-medium">{yLabel}</text>
                                 {yKeys.map((key, i) => {
                                     const pathD = data.reduce((acc, point, idx) => {
                                         const x = xScale(point[xKey]);
@@ -249,25 +237,29 @@
 
         const App = () => {
             const [params, setParams] = useState({
-                initialCells: 0.5,
-                carryingCapacity: 10,
-                growthRate: 0.8,
-                Kg: 2.0, 
-                Ki: 40.0, 
-                // Specific Rates
-                qGlucose: 2.5,
-                qLactate: 1.8,
-                qAsn: 0.8, // New
-                qAmm: 0.6, // New
-                // Shifts
-                lactateShiftTime: 6,
-                qLactateShift: -1.0, 
-                // Initial Concentrations
-                initialGlucose: 50,
-                initialLactate: 0,
-                initialAsn: 10, // New
-                initialAmm: 0, // New
-                duration: 10,
+                initialCells: 0.2, // 10⁶ cells/mL
+                // Kinetic constants (notebook literature parameters)
+                mu_max: 0.72,     // d⁻¹
+                Kglc: 10,         // mM
+                Kasn: 2,          // mM
+                KIlac: 1000,      // mM
+                KIamm: 3.16935,   // mM
+                // Yields [10⁶ cells/µmol] and maintenance [pmol/cell/d]
+                Yx_glc: 1.0115,
+                m_glc: 0.8239,
+                Yx_lac: 0.0545539,
+                Ylac_glc: 1.56,   // mol/mol
+                LACmax1: 21.1983, // mM
+                LACmax2: 16,      // mM
+                m_lac: 4.4941,
+                Yx_asn: 0.76824,
+                Yx_amm: 2.36299,
+                // Initial Concentrations [mM]
+                initialGlucose: 36,
+                initialLactate: 1.39,
+                initialAsn: 6.09,
+                initialAmm: 0.1,
+                duration: 12,
             });
 
             const data = useMemo(() => generateData(params), [params]);
@@ -281,7 +273,7 @@
                                     <Icons.Activity size={20} />
                                 </div>
                                 <h1 className="text-xl font-bold tracking-tight text-slate-800">
-                                    Bioprocess Kinetics: <span className="text-blue-600 font-light">Simulation</span>
+                                    Data analysis: <span className="text-blue-600 font-light">IVC and specific rates</span>
                                 </h1>
                             </div>
                         </div>
@@ -303,73 +295,101 @@
                                     />
                                     <InputSlider 
                                         label="Growth Rate (μ max)" 
-                                        value={params.growthRate} min={0.1} max={1.5} step={0.1} unit="day⁻¹"
-                                        onChange={(v) => setParams(p => ({...p, growthRate: v}))}
+                                        value={params.mu_max} min={0.144} max={3.6} step={0.0288} unit="day⁻¹"
+                                        onChange={(v) => setParams(p => ({...p, mu_max: v}))}
                                     />
                                     <InputSlider 
-                                        label="Monod Const (Kg)" 
-                                        value={params.Kg} min={0.1} max={10} step={0.1} unit="mM"
-                                        onChange={(v) => setParams(p => ({...p, Kg: v}))}
-                                        description="Glucose conc. at half μmax."
+                                        label="K_glc (Glucose)" 
+                                        value={params.Kglc} min={2.0} max={50.0} step={0.4} unit="mM"
+                                        onChange={(v) => setParams(p => ({...p, Kglc: v}))}
+                                        description="Glucose conc. at half-saturation."
                                     />
                                     <InputSlider 
-                                        label="Inhibition (Ki)" 
-                                        value={params.Ki} min={10} max={100} step={5} unit="mM"
-                                        onChange={(v) => setParams(p => ({...p, Ki: v}))}
+                                        label="K_asn (Asparagine)" 
+                                        value={params.Kasn} min={0.4} max={10.0} step={0.08} unit="mM"
+                                        onChange={(v) => setParams(p => ({...p, Kasn: v}))}
+                                        description="Asparagine conc. at half-saturation."
+                                    />
+                                    <InputSlider 
+                                        label="KI_lac (Lactate inh.)" 
+                                        value={params.KIlac} min={10} max={2000} step={10} unit="mM"
+                                        onChange={(v) => setParams(p => ({...p, KIlac: v}))}
                                         description="Lactate conc. reducing μ by 50%."
+                                    />
+                                    <InputSlider 
+                                        label="KI_amm (Ammonia inh.)" 
+                                        value={params.KIamm} min={0.63387} max={15.8468} step={0.126774} unit="mM"
+                                        onChange={(v) => setParams(p => ({...p, KIamm: v}))}
+                                        description="Ammonia conc. reducing μ by 50%."
                                     />
                                 </div>
                                 <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
                                     <div className="flex items-center gap-2 mb-4 text-slate-800 pb-2 border-b border-slate-100">
                                         <Icons.RotateCcw size={16} className="text-emerald-500" />
-                                        <h2 className="font-semibold text-sm">Metabolism (Specific Rates)</h2>
+                                        <h2 className="font-semibold text-sm">Glucose & Lactate</h2>
                                     </div>
                                     <InputSlider 
-                                        label="qGlucose" 
-                                        value={params.qGlucose} min={0} max={10} step={0.1} unit="pmol/c/d"
-                                        onChange={(v) => setParams(p => ({...p, qGlucose: v}))}
+                                        label="Y_x/glc" 
+                                        value={params.Yx_glc} min={0.2023} max={5.0575} step={0.04046} unit="10⁶ c/µmol"
+                                        onChange={(v) => setParams(p => ({...p, Yx_glc: v}))}
                                     />
                                     <InputSlider 
-                                        label="qLactate (Initial)" 
-                                        value={params.qLactate} min={0} max={10} step={0.1} unit="pmol/c/d"
-                                        onChange={(v) => setParams(p => ({...p, qLactate: v}))}
+                                        label="m_glc" 
+                                        value={params.m_glc} min={0.16478} max={4.1195} step={0.032956} unit="pmol/c/d"
+                                        onChange={(v) => setParams(p => ({...p, m_glc: v}))}
                                     />
                                     <InputSlider 
-                                        label="qAsn" 
-                                        value={params.qAsn} min={0} max={5} step={0.1} unit="pmol/c/d"
-                                        onChange={(v) => setParams(p => ({...p, qAsn: v}))}
+                                        label="Y_x/lac" 
+                                        value={params.Yx_lac} min={0.0109108} max={0.272769} step={0.00218216} unit="10⁶ c/µmol"
+                                        onChange={(v) => setParams(p => ({...p, Yx_lac: v}))}
                                     />
                                     <InputSlider 
-                                        label="qAmm" 
-                                        value={params.qAmm} min={0} max={5} step={0.1} unit="pmol/c/d"
-                                        onChange={(v) => setParams(p => ({...p, qAmm: v}))}
+                                        label="Y_lac/glc" 
+                                        value={params.Ylac_glc} min={0.3} max={2.0} step={0.01} unit="mol/mol"
+                                        onChange={(v) => setParams(p => ({...p, Ylac_glc: v}))}
+                                    />
+                                    <InputSlider 
+                                        label="LACmax1" 
+                                        value={params.LACmax1} min={4.23966} max={105.992} step={0.847932} unit="mM"
+                                        onChange={(v) => setParams(p => ({...p, LACmax1: v}))}
+                                    />
+                                    <InputSlider 
+                                        label="LACmax2" 
+                                        value={params.LACmax2} min={3.2} max={80.0} step={0.64} unit="mM"
+                                        onChange={(v) => setParams(p => ({...p, LACmax2: v}))}
+                                    />
+                                    <InputSlider 
+                                        label="m_lac" 
+                                        value={params.m_lac} min={0.89882} max={22.4705} step={0.179764} unit="pmol/c/d"
+                                        onChange={(v) => setParams(p => ({...p, m_lac: v}))}
                                     />
                                     <InputSlider 
                                         label="Initial Glucose" 
-                                        value={params.initialGlucose} min={10} max={100} step={5} unit="mM"
+                                        value={params.initialGlucose} min={6} max={100} step={2} unit="mM"
                                         onChange={(v) => setParams(p => ({...p, initialGlucose: v}))}
-                                    />
-                                    <InputSlider 
-                                        label="Initial Asn" 
-                                        value={params.initialAsn} min={1} max={20} step={1} unit="mM"
-                                        onChange={(v) => setParams(p => ({...p, initialAsn: v}))}
                                     />
                                 </div>
                                 <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
                                     <div className="flex items-center gap-2 mb-4 text-slate-800 pb-2 border-b border-slate-100">
                                         <Icons.Zap size={16} className="text-amber-500" />
-                                        <h2 className="font-semibold text-sm">Metabolic Shift</h2>
+                                        <h2 className="font-semibold text-sm">Asparagine & Ammonia</h2>
                                     </div>
                                     <InputSlider 
-                                        label="Shift Time" 
-                                        value={params.lactateShiftTime} min={1} max={params.duration} step={0.5} unit="days"
-                                        onChange={(v) => setParams(p => ({...p, lactateShiftTime: v}))}
+                                        label="Y_x/asn" 
+                                        value={params.Yx_asn} min={0.153648} max={3.8412} step={0.0307296} unit="10⁶ c/µmol"
+                                        onChange={(v) => setParams(p => ({...p, Yx_asn: v}))}
                                     />
                                     <InputSlider 
-                                        label="qLactate (Shifted)" 
-                                        value={params.qLactateShift} min={-5} max={5} step={0.1} unit="pmol/c/d"
-                                        onChange={(v) => setParams(p => ({...p, qLactateShift: v}))}
+                                        label="Y_x/amm" 
+                                        value={params.Yx_amm} min={0.472598} max={11.8149} step={0.0945196} unit="10⁶ c/µmol"
+                                        onChange={(v) => setParams(p => ({...p, Yx_amm: v}))}
                                     />
+                                    <InputSlider 
+                                        label="Initial Asn" 
+                                        value={params.initialAsn} min={1.218} max={30.45} step={0.2436} unit="mM"
+                                        onChange={(v) => setParams(p => ({...p, initialAsn: v}))}
+                                    />
+                                    <p className="text-[10px] text-slate-400">Fixed (Asn–Asp coupling): Y_x/asp = 3.59, Y_asp/asn = 0.126, Y_asn/asp = 0.1</p>
                                 </div>
                             </div>
 
@@ -377,8 +397,9 @@
                                 <div className="bg-blue-50 border border-blue-100 p-4 rounded-xl flex items-start gap-3">
                                     <Icons.Info className="text-blue-600 mt-0.5 shrink-0" size={18} />
                                     <p className="text-sm text-blue-800 leading-relaxed">
-                                        <strong>Insight:</strong> This model now includes <em>Monod Kinetics</em> and <em>Product Inhibition</em>. 
-                                        Note how growth slows down earlier if initial glucose is low (Monod) or if lactate accumulates rapidly (Inhibition).
+                                        <strong>Insight:</strong> Growth follows the workshop model, μ = μ<sub>max</sub> · f<sub>lim</sub>(Glc, Asn) · f<sub>inh</sub>(Lac, Amm), and the specific rates are coupled to μ through yields and maintenance terms.
+                                        The slope of a metabolite vs. IVC is its specific rate q. Where the slope changes, q has changed.
+                                        <br/><strong>Note:</strong> cell death is left out of this version on purpose (μ<sub>d</sub> = 0), so μ<sub>net</sub> = μ. See the growth &amp; death simulator for the full batch model.
                                     </p>
                                 </div>
 
@@ -389,9 +410,9 @@
                                         xKey="time" 
                                         yKeys={['xv']} 
                                         colors={['#2563eb']} 
-                                        labels={['VCD (10⁶/mL)']}
+                                        labels={['VCD (10⁶ cells/mL)']}
                                         xLabel="Time (days)"
-                                        yLabel="VCD"
+                                        yLabel="VCD (10⁶ cells/mL)"
                                     />
                                     <CustomLineChart 
                                         data={data} 
@@ -431,22 +452,22 @@
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                                     <CustomLineChart 
                                         data={data} 
-                                        title="Net Growth Rate (dX/dt)"
+                                        title="Net Growth Rate μ_net = (1/Xv)·dXv/dt"
                                         xKey="time" 
-                                        yKeys={['netGrowth']} 
+                                        yKeys={['muNet']} 
                                         colors={['#f59e0b']} 
-                                        labels={['dX/dt (10⁶ c/mL/d)']}
+                                        labels={['μ_net (d⁻¹)']}
                                         xLabel="Time (days)"
-                                        yLabel="dX/dt"
+                                        yLabel="μ_net (d⁻¹)"
                                     />
                                     <CustomLineChart 
                                         data={data} 
-                                        title="Metabolites vs. Net Growth Rate"
-                                        xKey="netGrowth" 
+                                        title="Metabolites vs. Time"
+                                        xKey="time" 
                                         yKeys={['glucose', 'lactate', 'asn', 'amm']} 
                                         colors={['#ef4444', '#10b981', '#9333ea', '#ea580c']} 
                                         labels={['Glucose', 'Lactate', 'Asparagine', 'Ammonia']}
-                                        xLabel="Net Growth Rate (10⁶ c/mL/d)"
+                                        xLabel="Time (days)"
                                         yLabel="Concentration (mM)"
                                     />
                                 </div>

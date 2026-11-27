@@ -129,7 +129,7 @@
         const InputSlider = ({ label, value, min, max, step, unit, onChange, description }) => (
             <div className="mb-4">
                 <div className="flex justify-between items-center mb-1">
-                    <label className="text-xs font-semibold text-slate-700 uppercase tracking-wide">{label}</label>
+                    <label className="text-xs font-semibold text-slate-700 tracking-wide">{label}</label>
                     <span className="text-xs font-mono text-slate-600 bg-slate-100 px-2 py-0.5 rounded">{value} {unit}</span>
                 </div>
                 <input
@@ -165,7 +165,7 @@
                 };
             }, []);
 
-            const padding = { top: 20, right: 20, bottom: 40, left: 50 };
+            const padding = { top: 20, right: 20, bottom: 40, left: 55 };
             const chartWidth = dims.width - padding.left - padding.right;
             const chartHeight = dims.height - padding.top - padding.bottom;
 
@@ -210,7 +210,7 @@
 
                                 {/* Labels */}
                                 <text x={chartWidth / 2} y={chartHeight + 35} textAnchor="middle" className="text-xs fill-slate-500 font-medium">{xLabel}</text>
-                                <text x={-chartHeight / 2} y={-35} transform="rotate(-90)" textAnchor="middle" className="text-xs fill-slate-500 font-medium">{yLabel}</text>
+                                <text x={-chartHeight / 2} y={-42} transform="rotate(-90)" textAnchor="middle" className="text-xs fill-slate-500 font-medium">{yLabel}</text>
 
                                 {/* Lines */}
                                 {yKeys.map((key, i) => {
@@ -297,6 +297,7 @@
                     </header>
 
                     <main className="max-w-6xl mx-auto px-4 py-8">
+                        <p className="text-xs text-slate-500 mb-4">Note: this page is an introduction to IVC using logistic growth. It is not the workshop kinetic model.</p>
                         {activeTab === 'simulation' ? (
                             <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
                                 <div className="lg:col-span-3 space-y-6">
