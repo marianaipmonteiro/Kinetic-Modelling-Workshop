@@ -8,7 +8,7 @@
     <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
     <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
     <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
-    
+
     <style>
         body { font-family: 'Inter', system-ui, -apple-system, sans-serif; }
     </style>
@@ -77,7 +77,7 @@
             const steps = 400; // High resolution for stability
             const dt = params.duration / steps;
             const data = [];
-            
+
             // State Variables: Type number
             let Xv = params.initialCells;
             let Glc = params.initialGlucose;
@@ -163,7 +163,7 @@
             const yMin = Math.min(0, ...data.flatMap(d => yKeys.map(k => d[k]))); // Allow 0 base
 
             // Avoid division by zero if flat line
-            const yRange = yMax - yMin || 1; 
+            const yRange = yMax - yMin || 1;
 
             const xScale = (val) => (val / xMax) * chartWidth;
             const yScale = (val) => chartHeight - ((val - yMin) / yRange) * chartHeight;
@@ -181,7 +181,7 @@
                                 {/* Axes */}
                                 <line x1={0} y1={chartHeight} x2={chartWidth} y2={chartHeight} stroke="#cbd5e1" strokeWidth="1" />
                                 <line x1={0} y1={0} x2={0} y2={chartHeight} stroke="#cbd5e1" strokeWidth="1" />
-                                
+
                                 {/* Ticks */}
                                 {yTicks.map((tick, i) => (
                                     <g key={`y-${i}`}>
@@ -266,7 +266,7 @@
                         <div className="max-w-7xl mx-auto px-4 h-14 flex items-center justify-between">
                             <div className="flex items-center gap-2 text-blue-700">
                                 <Icons.Activity />
-                                <h1 className="text-lg font-bold tracking-tight">Kinetics: <span className="font-normal text-slate-600">Double Monod & Toxicity</span></h1>
+                                <h1 className="text-lg font-bold tracking-tight">Kinetics: <span className="font-normal text-slate-600">CHO Cell Culture: Growth and Death Kinetics</span></h1>
                             </div>
                         </div>
                     </header>
@@ -274,10 +274,10 @@
                     <main className="max-w-7xl mx-auto px-4 py-6">
                         <p className="text-xs text-slate-500 mb-4">Batch version of the workshop model (no feeding or sampling), with the notebook's literature parameters.</p>
                         <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
-                            
+
                             {/* Controls Column */}
                             <div className="lg:col-span-1 space-y-4 h-fit overflow-y-auto max-h-[calc(100vh-6rem)] pr-2 custom-scrollbar">
-                                
+
                                 <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
                                     <div className="flex items-center gap-2 mb-3 pb-2 border-b border-slate-100">
                                         <Icons.Settings size={16} className="text-slate-400"/>
@@ -325,8 +325,8 @@
 
                             {/* Charts Column */}
                             <div className="lg:col-span-3 grid grid-cols-1 md:grid-cols-2 gap-4">
-                                
-                                <CustomLineChart 
+
+                                <CustomLineChart
                                     data={data}
                                     title="1. Kinetic Rates (Growth vs Death)"
                                     xKey="time"
@@ -337,7 +337,7 @@
                                     yLabel="Rate (1/d)"
                                 />
 
-                                <CustomLineChart 
+                                <CustomLineChart
                                     data={data}
                                     title="2. Viable Cell Density"
                                     xKey="time"
@@ -348,7 +348,7 @@
                                     yLabel="VCD (10⁶ cells/mL)"
                                 />
 
-                                <CustomLineChart 
+                                <CustomLineChart
                                     data={data}
                                     title="3. Substrates (Glucose & Asparagine)"
                                     xKey="time"
@@ -359,7 +359,7 @@
                                     yLabel="Conc. (mM)"
                                 />
 
-                                <CustomLineChart 
+                                <CustomLineChart
                                     data={data}
                                     title="4. Byproducts (Lactate & Ammonia)"
                                     xKey="time"
@@ -370,7 +370,7 @@
                                     yLabel="Conc. (mM)"
                                 />
 
-                                <CustomLineChart 
+                                <CustomLineChart
                                     data={data}
                                     title="5. Antibody (mAb)"
                                     xKey="time"
